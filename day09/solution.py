@@ -1,3 +1,6 @@
+from itertools import combinations
+
+
 def parse(f):
     return {
         complex(i, j): char
@@ -64,17 +67,55 @@ def infer_wires(g):
             pending.update(pos + d for d in DIRECTIONS if g.get(pos + d) == ".")
 
 
-def remaining_connected(start, visited, remaining, neighbors):
-    """Can the proposed next cell reach every remaining cell via compatible wires?"""
-    seen = {start}
-    pending = [start]
-    while pending:
-        pos = pending.pop()
-        for nxt in neighbors(pos):
-            if nxt not in visited and nxt not in seen and pos in neighbors(nxt):
-                seen.add(nxt)
-                pending.append(nxt)
-    return len(seen) == remaining
+def follow_chain(links, start, nxt):
+    """Follow forced wires until the chain closes or reaches another choice."""
+    path = [start]
+    while nxt != start and len(links[nxt]) == 2:
+        a, b = links[nxt]
+        previous = path[-1]
+        path.append(nxt)
+        nxt = b if a == previous else a
+    path.append(nxt)
+    return path
+
+
+def remove_edges(links, edges):
+    for p, q in edges:
+        links[p] = links[p] - {q}
+        links[q] = links[q] - {p}
+
+
+def prune_edges(links):
+    """Remove impossible edges until stable; return False on a contradiction."""
+    while True:
+        cuts = []
+        choices = []
+        for p, neighbors in links.items():
+            if len(neighbors) < 2:
+                return False
+            if len(neighbors) == 2:
+                continue
+            choices.append(p)
+            forced = {q for q in neighbors if len(links[q]) == 2}
+            if len(forced) > 2:
+                return False
+            if len(forced) == 2:
+                cuts.extend((p, q) for q in neighbors - forced)
+
+        if not cuts:
+            for p in choices:
+                for q in links[p]:
+                    if len(links[q]) != 2:
+                        continue
+                    end = follow_chain(links, p, q)[-1]
+                    if end == p:
+                        return False
+                    if end in links[p]:
+                        # Joining the ends would seal this chain off from the board.
+                        cuts.append((p, end))
+        if not cuts:
+            return True
+        remove_edges(links, cuts)
 
 
 def find_path(graph, start):
@@ -82,82 +123,44 @@ def find_path(graph, start):
     if graph.get(start, "#") == "#":
         raise ValueError(f"No path can start at {start}")
 
-    grid = graph.copy()
-    target = sum(char != "#" for char in grid.values())
-    exits = {}
-
-    def neighbors(pos):
-        if pos not in exits:
-            exits[pos] = {pos + d for w in possible_wires(pos, grid) for d in WIRES[w]}
-        return exits[pos]
-
-    def set_wire(pos, wire):
-        if grid[pos] != wire:
-            grid[pos] = wire
-            exits.pop(pos, None)
-            for d in DIRECTIONS:
-                exits.pop(pos + d, None)
-
-    def moves(pos, previous):
-        for wire in possible_wires(pos, grid):
-            first, second = WIRES[wire]
-            # At the start either orientation traces the same loop in reverse.
-            if previous is None or previous == pos + second:
-                yield wire, pos + first
-            elif previous == pos + first:
-                yield wire, pos + second
-
-    path = [start]
-    visited = {start}
-    stack = [moves(start, None)]
-    # n_missing = sum(1 for char in g.values() if char == ".")
-    while stack:
-        pos = path[-1]
-        # print(len(path) / n_missing)
-        for wire, next_pos in stack[-1]:
-            if next_pos == start and len(path) == target:
-                return path + [start]
-            if next_pos in visited:
-                continue
-            set_wire(pos, wire)
-            if any(
-                not neighbors(pos + d) for d in DIRECTIONS if grid.get(pos + d) == "."
-            ):
-                continue
-            # After the first move, a fixed wire is a leaf of the remaining graph:
-            # its incoming neighbor was already visited, so removing it cannot split it.
-            if (pos == start or graph[pos] == ".") and not remaining_connected(
-                next_pos, visited, target - len(visited), neighbors
-            ):
-                continue
-            path.append(next_pos)
-            visited.add(next_pos)
-            stack.append(moves(next_pos, pos))
-            break
-        else:
-            set_wire(pos, graph[pos])
-            visited.remove(path.pop())
-            stack.pop()
+    ports = {
+        p: DIRECTIONS if c == "." else WIRES[c] for p, c in graph.items() if c != "#"
+    }
+    links = {
+        p: frozenset(p + d for d in directions if -d in ports.get(p + d, ()))
+        for p, directions in ports.items()
+    }
+    pending = [links]
+    while pending:
+        links = pending.pop()
+        if not prune_edges(links):
+            continue
+        choices = (p for p in links if len(links[p]) > 2)
+        p = min(choices, key=lambda p: len(links[p]), default=None)
+        if p is None:
+            path = follow_chain(links, start, next(iter(links[start])))
+            if len(path) == len(links) + 1:
+                return path
+            continue
+        for pair in combinations(links[p], 2):
+            branch = links.copy()
+            remove_edges(branch, ((p, q) for q in links[p].difference(pair)))
+            pending.append(branch)
     raise ValueError("No path found")
 
 
 def complete_grid(g, path):
-    for i in range(len(path) - 1):
-        pos = path[i]
-        next_pos = path[i + 1]
-        options = possible_wires(pos, g)
-        for wire in options:
-            first, second = WIRES[wire]
-            if (pos + first == next_pos) or (pos + second == next_pos):
-                g[pos] = wire
-                break
+    shapes = {frozenset(ends): wire for wire, ends in WIRES.items()}
+    for i, pos in enumerate(path[:-1]):
+        previous = path[i - 1] if i else path[-2]
+        g[pos] = shapes[frozenset((previous - pos, path[i + 1] - pos))]
     return g
 
 
-with open("in.txt") as f:
-    g = parse(f)
-infer_wires(g)
-print("Part A:", score_grid(g))
-path = find_path(g, 1)
-g = complete_grid(g, path)
-print("Part B:", score_grid(g))
+if __name__ == "__main__":
+    with open("in.txt") as f:
+        g = parse(f)
+    infer_wires(g)
+    print("Part A:", score_grid(g))
+    path = find_path(g, 1)
+    print("Part B:", score_grid(complete_grid(g, path)))
