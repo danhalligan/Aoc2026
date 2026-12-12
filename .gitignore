@@ -1,6 +1,6 @@
 */in.txt
 */solution_v*.py
-*/test*
+*/*test*
 */__pycache__
 *.pyc
 .env
